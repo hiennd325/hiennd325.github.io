@@ -6,3 +6,110 @@
     <p>Official developer website and privacy details.</p>
 </body>
 </html>
+import tkinter as tk
+from tkinter import messagebox
+import mysql.connector
+
+# 1. Kết nối và khởi tạo CSDL
+db_cfg = {"host": "localhost", "user": "root", "password": ""}  # Thay password nếu có
+conn = mysql.connector.connect(**db_cfg)
+cur = conn.cursor()
+cur.execute("CREATE DATABASE IF NOT EXISTS student_management")
+cur.execute("USE student_management")
+cur.execute("""CREATE TABLE IF NOT EXISTS students (
+    student_id INT PRIMARY KEY, name VARCHAR(255), age INT, gender VARCHAR(255), email VARCHAR(255))""")
+conn.commit()
+
+
+# 2. Các hàm xử lý
+def get_inputs():
+    vals = [e.get().strip() for e in entries]
+    if not all(vals) or not vals[0].isdigit() or not vals[2].isdigit():
+        messagebox.showerror("Lỗi", "Dữ liệu không hợp lệ!")
+        return None
+    return (int(vals[0]), vals[1], int(vals[2]), vals[3], vals[4])
+
+
+def load_list(query="SELECT * FROM students", params=()):
+    lb.delete(0, tk.END)
+    cur.execute(query, params)
+    for r in cur.fetchall():
+        lb.insert(tk.END, f"{r[0]} | {r[1]} | {r[2]} | {r[3]} | {r[4]}")
+
+
+def add_sv():
+    data = get_inputs()
+    if data:
+        try:
+            cur.execute("INSERT INTO students VALUES (%s,%s,%s,%s,%s)", data)
+            conn.commit()
+            load_list()
+            messagebox.showinfo("OK", "Thêm thành công!")
+        except Exception as e:
+            messagebox.showerror("Lỗi", str(e))
+
+
+def select_sv(event):
+    if lb.curselection():
+        parts = lb.get(lb.curselection()).split(" | ")
+        for e, val in zip(entries, parts):
+            e.delete(0, tk.END)
+            e.insert(0, val)
+
+
+def edit_sv():
+    data = get_inputs()
+    if data:
+        cur.execute(
+            "UPDATE students SET name=%s, age=%s, gender=%s, email=%s WHERE student_id=%s",
+            (data[1], data[2], data[3], data[4], data[0]),
+        )
+        conn.commit()
+        load_list()
+        messagebox.showinfo("OK", "Sửa thành công!")
+
+
+def del_sv():
+    if lb.curselection():
+        sid = lb.get(lb.curselection()).split(" | ")[0]
+        cur.execute("DELETE FROM students WHERE student_id=%s", (sid,))
+        conn.commit()
+        load_list()
+        messagebox.showinfo("OK", "Xóa thành công!")
+
+
+def search_sv():
+    name = entries[1].get().strip()
+    if name:
+        load_list("SELECT * FROM students WHERE name LIKE %s", (f"%{name}%",))
+    else:
+        load_list()
+
+
+# 3. Giao diện Tkinter
+root = tk.Tk()
+root.title("Quản lý sinh viên")
+labels = ["Mã sinh viên", "Họ tên", "Tuổi", "Giới tính", "Email"]
+entries = []
+
+for i, text in enumerate(labels):
+    tk.Label(root, text=text).grid(row=i, column=0, padx=5, pady=2)
+    e = tk.Entry(root, width=30)
+    e.grid(row=i, column=1, columnspan=3, padx=5, pady=2)
+    entries.append(e)
+
+btns = [
+    ("Thêm", add_sv),
+    ("Sửa", edit_sv),
+    ("Xóa", del_sv),
+    ("Tìm kiếm", search_sv),
+]
+for i, (txt, cmd) in enumerate(btns):
+    tk.Button(root, text=txt, width=8, command=cmd).grid(row=5, column=i, pady=5)
+
+lb = tk.Listbox(root, width=50)
+lb.grid(row=6, column=0, columnspan=4, padx=5, pady=5)
+lb.bind("<<ListboxSelect>>", select_sv)
+
+load_list()
+root.mainloop()
