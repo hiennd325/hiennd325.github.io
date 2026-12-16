@@ -1,0 +1,273 @@
+====================================================================
+ĐÁP ÁN THỰC HÀNH QUẢN TRỊ MẠNG LINUX (UBUNTU SERVER - VMWARE)
+Thực hiện trên VM1 (IP: 192.168.100.10/24)
+====================================================================
+
+--------------------------------------------------------------------
+CHUẨN BỊ: ĐỔI HOSTNAME & CẤU HÌNH IP TĨNH (NETPLAN)
+--------------------------------------------------------------------
+# Đổi hostname
+sudo hostnamectl set-hostname srv-linux
+
+# Kiểm tra tên card mạng (thay ens33 bên dưới nếu máy bạn tên khác)
+ip a
+
+# Ghi cấu hình IP tĩnh vào Netplan (kiểm tra lại tên file trong /etc/netplan/)
+cat << 'EOF' | sudo tee /etc/netplan/00-installer-config.yaml
+network:
+  version: 2
+  ethernets:
+    ens33:
+      dhcp4: no
+      addresses:
+        - 192.168.100.10/24
+      routes:
+        - to: default
+          via: 192.168.100.2
+      nameservers:
+        addresses: [192.168.100.10, 8.8.8.8]
+EOF
+
+sudo netplan apply
+sudo apt update
+
+--------------------------------------------------------------------
+CÂU 1: QUẢN LÝ USER, GROUP VÀ PHÂN QUYỀN
+--------------------------------------------------------------------
+# 1. Tạo nhóm
+sudo groupadd ketoan
+sudo groupadd kythuat
+
+# 2. Tạo user và gán nhóm
+sudo useradd -m -s /bin/bash -G ketoan kt1
+sudo useradd -m -s /bin/bash -G ketoan kt2
+sudo useradd -m -s /bin/bash -G kythuat dev1
+sudo useradd -m -s /bin/bash -G kythuat dev2
+sudo useradd -m -s /bin/bash -G ketoan,kythuat giamdoc
+
+# Đặt mật khẩu chung 123456
+echo -e "kt1:123456\nkt2:123456\ndev1:123456\ndev2:123456\ngiamdoc:123456" | sudo chpasswd
+
+# 3. Tạo thư mục
+sudo mkdir -p /data/{ketoan,kythuat,dungchung}
+
+# 4. Thiết lập chủ sở hữu và phân quyền (SGID = 2, Sticky Bit = 1)
+sudo chown root:ketoan /data/ketoan
+sudo chmod 2770 /data/ketoan
+
+sudo chown root:kythuat /data/kythuat
+sudo chmod 2770 /data/kythuat
+
+sudo chmod 1777 /data/dungchung
+
+--------------------------------------------------------------------
+CÂU 2: CẤU HÌNH DỊCH VỤ SAMBA
+--------------------------------------------------------------------
+# 1. Cài đặt Samba
+sudo apt install -y samba
+
+# Tạo mật khẩu Samba (nhập mật khẩu 2 lần cho mỗi user)
+sudo smbpasswd -a kt1
+sudo smbpasswd -a dev1
+sudo smbpasswd -a giamdoc
+
+# 2. Thêm cấu hình chia sẻ vào cuối file /etc/samba/smb.conf
+cat << 'EOF' | sudo tee -a /etc/samba/smb.conf
+
+[KeToan]
+   path = /data/ketoan
+   valid users = @ketoan
+   writable = yes
+   browseable = no
+   create mask = 0660
+   directory mask = 2770
+
+[DungChung]
+   path = /data/dungchung
+   guest ok = yes
+   read only = yes
+   write list = @kythuat
+   browseable = yes
+EOF
+
+# 3. Kiểm tra và khởi động lại Samba
+sudo testparm -s
+sudo systemctl restart smbd nmbd
+sudo systemctl enable smbd nmbd
+
+--------------------------------------------------------------------
+CÂU 3: CẤU HÌNH DỊCH VỤ FTP (VSFTPD)
+--------------------------------------------------------------------
+# 1. Cài đặt vsftpd
+sudo apt install -y vsftpd
+
+# Sao lưu file cấu hình gốc
+sudo cp /etc/vsftpd.conf /etc/vsftpd.conf.bak
+
+# 2. Ghi file cấu hình mới (không giới hạn user đăng nhập)
+cat << 'EOF' | sudo tee /etc/vsftpd.conf
+listen=NO
+listen_ipv6=YES
+anonymous_enable=NO
+local_enable=YES
+write_enable=YES
+dirmessage_enable=YES
+use_localtime=YES
+xferlog_enable=YES
+connect_from_port_20=YES
+chroot_local_user=YES
+allow_writeable_chroot=YES
+secure_chroot_dir=/var/run/vsftpd/empty
+pam_service_name=vsftpd
+pasv_enable=YES
+pasv_min_port=40000
+pasv_max_port=40100
+EOF
+
+# 3. Khởi động lại dịch vụ
+sudo systemctl restart vsftpd
+sudo systemctl enable vsftpd
+sudo systemctl status vsftpd --no-pager
+
+--------------------------------------------------------------------
+CÂU 4: CẤU HÌNH DỊCH VỤ DNS (BIND9)
+--------------------------------------------------------------------
+# 1. Cài đặt BIND9
+sudo apt install -y bind9 bind9utils bind9-doc
+
+# Cấu hình Forwarder trong /etc/bind/named.conf.options
+cat << 'EOF' | sudo tee /etc/bind/named.conf.options
+options {
+    directory "/var/cache/bind";
+
+    forwarders {
+        8.8.8.8;
+    };
+
+    allow-query { any; };
+    dnssec-validation auto;
+    listen-on-v6 { any; };
+};
+EOF
+
+# 2. Khai báo Forward Zone và Reverse Zone
+cat << 'EOF' | sudo tee /etc/bind/named.conf.local
+zone "thuchanh.vn" {
+    type master;
+    file "/etc/bind/db.thuchanh.vn";
+};
+
+zone "100.168.192.in-addr.arpa" {
+    type master;
+    file "/etc/bind/db.192.168.100";
+};
+EOF
+
+# 3. Tạo file Forward Zone
+cat << 'EOF' | sudo tee /etc/bind/db.thuchanh.vn
+$TTL    604800
+@       IN      SOA     ns1.thuchanh.vn. admin.thuchanh.vn. (
+                              2         ; Serial
+                         604800         ; Refresh
+                          86400         ; Retry
+                        2419200         ; Expire
+                         604800 )       ; Negative Cache TTL
+;
+@       IN      NS      ns1.thuchanh.vn.
+ns1     IN      A       192.168.100.10
+www     IN      A       192.168.100.10
+intranet IN     A       192.168.100.10
+ftp     IN      CNAME   ns1.thuchanh.vn.
+EOF
+
+# Tạo file Reverse Zone
+cat << 'EOF' | sudo tee /etc/bind/db.192.168.100
+$TTL    604800
+@       IN      SOA     ns1.thuchanh.vn. admin.thuchanh.vn. (
+                              2         ; Serial
+                         604800         ; Refresh
+                          86400         ; Retry
+                        2419200         ; Expire
+                         604800 )       ; Negative Cache TTL
+;
+@       IN      NS      ns1.thuchanh.vn.
+10      IN      PTR     ns1.thuchanh.vn.
+EOF
+
+# 4. Kiểm tra cú pháp và khởi động lại BIND9
+sudo named-checkconf
+sudo named-checkzone thuchanh.vn /etc/bind/db.thuchanh.vn
+sudo named-checkzone 100.168.192.in-addr.arpa /etc/bind/db.192.168.100
+
+sudo systemctl restart named
+sudo systemctl enable named
+
+--------------------------------------------------------------------
+CÂU 5: CẤU HÌNH WEB SERVER APACHE2
+--------------------------------------------------------------------
+# 1. Cài đặt Apache2 và công cụ htpasswd
+sudo apt install -y apache2 apache2-utils
+
+# Vô hiệu hóa trang mặc định
+sudo a2dissite 000-default.conf
+
+# 2. Tạo thư mục web và file index.html
+sudo mkdir -p /var/www/thuchanh /var/www/intranet
+echo "<h1>He thong Web Thuc Hanh Linux</h1>" | sudo tee /var/www/thuchanh/index.html
+echo "<h1>Trang noi bo - Chi danh cho quan tri</h1>" | sudo tee /var/www/intranet/index.html
+
+# 3. Tạo tài khoản Basic Authentication (nhập mật khẩu cho webadmin)
+sudo htpasswd -c /etc/apache2/.htpasswd webadmin
+
+# Tạo Virtual Host cho www.thuchanh.vn
+cat << 'EOF' | sudo tee /etc/apache2/sites-available/thuchanh.conf
+<VirtualHost *:80>
+    ServerName www.thuchanh.vn
+    DocumentRoot /var/www/thuchanh
+    ErrorLog ${APACHE_LOG_DIR}/thuchanh_error.log
+    CustomLog ${APACHE_LOG_DIR}/thuchanh_access.log combined
+</VirtualHost>
+EOF
+
+# Tạo Virtual Host cho intranet.thuchanh.vn (kèm Basic Auth)
+cat << 'EOF' | sudo tee /etc/apache2/sites-available/intranet.conf
+<VirtualHost *:80>
+    ServerName intranet.thuchanh.vn
+    DocumentRoot /var/www/intranet
+
+    <Directory /var/www/intranet>
+        AuthType Basic
+        AuthName "Khu vuc noi bo - Vui long dang nhap"
+        AuthUserFile /etc/apache2/.htpasswd
+        Require valid-user
+    </Directory>
+
+    ErrorLog ${APACHE_LOG_DIR}/intranet_error.log
+    CustomLog ${APACHE_LOG_DIR}/intranet_access.log combined
+</VirtualHost>
+EOF
+
+# Kích hoạt Virtual Host, kiểm tra và khởi động lại Apache2
+sudo a2ensite thuchanh.conf intranet.conf
+sudo apache2ctl configtest
+sudo systemctl restart apache2
+sudo systemctl enable apache2
+
+--------------------------------------------------------------------
+CÂU 6: CẤU HÌNH TƯỜNG LỬA UFW
+--------------------------------------------------------------------
+# 1. Thiết lập chính sách mặc định
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+
+# 2. Mở các cổng dịch vụ
+sudo ufw allow from 192.168.100.0/24 to any port 22 proto tcp
+sudo ufw allow 53
+sudo ufw allow 80/tcp
+sudo ufw allow from 192.168.100.0/24 to any app Samba
+sudo ufw allow 21/tcp
+sudo ufw allow 40000:40100/tcp
+
+# 3. Bật UFW và kiểm tra bảng luật
+sudo ufw --force enable
+sudo ufw status verbose
