@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DEFAULT_BASE_URL = os.environ.get("OPENAI_BASE_URL", "http://35.209.107.61:20128/v1").rstrip("/")
+DEFAULT_BASE_URL = os.environ.get("OPENAI_BASE_URL", "http://35.209.183.15:20128/v1").rstrip("/")
 DEFAULT_API_KEY = os.environ.get("OPENAI_API_KEY", "sk-538e74fa6df0957c-flk4ji-183228dc")
 
 TOOLS = [
